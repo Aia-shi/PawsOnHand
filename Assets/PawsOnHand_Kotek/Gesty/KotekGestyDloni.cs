@@ -11,6 +11,7 @@ public sealed class KotekGestyDloni : MonoBehaviour
     [SerializeField, Min(.1f)] private float predkoscSkoku = 1.8f;
     [SerializeField, Min(.1f)] private float drogaSkoku = .35f;
     [SerializeField, Min(.2f)] private float przerwaMiedzySkokami = 1.8f;
+    [SerializeField] private float czuloscObrotu = 240f;
     private BunnyHandTracking sledzenie;
     private KotekAnimacje kotek;
     private ParticleSystem dymek;
@@ -21,6 +22,8 @@ public sealed class KotekGestyDloni : MonoBehaviour
     private long ostatniaSekwencja = -1;
     private long ostatniStrumien = -1;
     private float ostatniWynik;
+    private Vector2 poprzedniWskazujacy;
+    private bool maPoprzedniWskazujacy;
     public int LiczbaSkokow { get; private set; }
     public int LiczbaDymkow { get; private set; }
     public int LiczbaPowrotow { get; private set; }
@@ -44,11 +47,17 @@ public sealed class KotekGestyDloni : MonoBehaviour
         {
             detektor.UtrataDloni();
             glaskanie.UtrataKontaktu();
+            maPoprzedniWskazujacy = false;
             return;
         }
         if (klatka.Sequence == ostatniaSekwencja)
         {
-            if (Time.unscaledTime - ostatniWynik > .3f) { detektor.UtrataDloni(); glaskanie.UtrataKontaktu(); }
+            if (Time.unscaledTime - ostatniWynik > .3f)
+            {
+                detektor.UtrataDloni();
+                glaskanie.UtrataKontaktu();
+                maPoprzedniWskazujacy = false;
+            }
             return;
         }
         ostatniaSekwencja = klatka.Sequence;
@@ -58,10 +67,17 @@ public sealed class KotekGestyDloni : MonoBehaviour
             ostatniStrumien = klatka.StreamId;
             detektor.Reset();
             glaskanie.Reset();
+            maPoprzedniWskazujacy = false;
             sledzenie.SetHiddenByGesture(false);
             kotek.Odpoczywaj();
         }
-        if (!klatka.HasHand || klatka.LandmarkCount < 21) { detektor.UtrataDloni(); glaskanie.UtrataKontaktu(); return; }
+        if (!klatka.HasHand || klatka.LandmarkCount < 21)
+        {
+            detektor.UtrataDloni();
+            glaskanie.UtrataKontaktu();
+            maPoprzedniWskazujacy = false;
+            return;
+        }
         for (int i = 0; i < 21; i++) punkty[i] = klatka[i];
         var zrodlo = ImageSourceProvider.ImageSource;
         float proporcje = zrodlo == null || zrodlo.textureHeight == 0 ? 1f : (float)zrodlo.textureWidth / zrodlo.textureHeight;
@@ -89,11 +105,61 @@ public sealed class KotekGestyDloni : MonoBehaviour
             for (int i = 0; i < 21; i++) drugaDlon[i] = klatka.GetSecondLandmark(i);
             bool mozna = !detektor.Zamknieta && kotek.isActiveAndEnabled && !kotek.CzySkacze && !kotek.CzyGlaskany;
             Rect obszar = KotekWspolrzedneObrazu.ObszarKotka(sledzenie, kotek);
-            if (glaskanie.Przetworz(punkty, drugaDlon, obszar, proporcje, klatka.TimestampMilliseconds / 1000.0, mozna)
-                && kotek.Poglaszcz()) LiczbaGlaskan++;
+            bool poglaskano = glaskanie.Przetworz(punkty, drugaDlon, obszar, proporcje, klatka.TimestampMilliseconds / 1000.0, mozna)
+                && kotek.Poglaszcz();
+            if (poglaskano) LiczbaGlaskan++;
+
+            if (mozna && !poglaskano && sledzenie.Visual.activeInHierarchy && WskazujacyWystawionyResztaZgiete(drugaDlon, proporcje))
+            {
+                Vector2 aktualny = new Vector2(drugaDlon[8].x * proporcje, drugaDlon[8].y);
+                if (maPoprzedniWskazujacy)
+                {
+                    float deltaX = aktualny.x - poprzedniWskazujacy.x;
+                    kotek.transform.Rotate(0f, -deltaX * czuloscObrotu, 0f, Space.Self);
+                }
+                poprzedniWskazujacy = aktualny;
+                maPoprzedniWskazujacy = true;
+            }
+            else maPoprzedniWskazujacy = false;
         }
-        else glaskanie.UtrataKontaktu();
+        else
+        {
+            glaskanie.UtrataKontaktu();
+            maPoprzedniWskazujacy = false;
+        }
     }
+
+    private static bool WskazujacyWystawionyResztaZgiete(Vector3[] dlon, float proporcje)
+    {
+        Vector3 nadgarstek = Skala(dlon[0], proporcje);
+        bool wskazujacyProsty = CzyProsty(nadgarstek, dlon, 5, proporcje);
+        bool resztaZgiete = CzyZgiete(nadgarstek, dlon, 9, proporcje)
+            && CzyZgiete(nadgarstek, dlon, 13, proporcje)
+            && CzyZgiete(nadgarstek, dlon, 17, proporcje);
+        return wskazujacyProsty && resztaZgiete;
+    }
+
+    private static bool CzyProsty(Vector3 nadgarstek, Vector3[] dlon, int mcp, float proporcje)
+    {
+        Vector3 baza = Skala(dlon[mcp], proporcje);
+        Vector3 staw = Skala(dlon[mcp + 1], proporcje);
+        Vector3 czubek = Skala(dlon[mcp + 3], proporcje);
+        float kierunek = Vector3.Dot((staw - baza).normalized, (czubek - staw).normalized);
+        float zasieg = Vector3.Distance(nadgarstek, czubek) / Mathf.Max(.0001f, Vector3.Distance(nadgarstek, staw));
+        return kierunek > .55f && zasieg > 1.12f;
+    }
+
+    private static bool CzyZgiete(Vector3 nadgarstek, Vector3[] dlon, int mcp, float proporcje)
+    {
+        Vector3 baza = Skala(dlon[mcp], proporcje);
+        Vector3 staw = Skala(dlon[mcp + 1], proporcje);
+        Vector3 czubek = Skala(dlon[mcp + 3], proporcje);
+        float kierunek = Vector3.Dot((staw - baza).normalized, (czubek - staw).normalized);
+        float zasieg = Vector3.Distance(nadgarstek, czubek) / Mathf.Max(.0001f, Vector3.Distance(nadgarstek, staw));
+        return kierunek < .35f || zasieg < 1.02f;
+    }
+
+    private static Vector3 Skala(Vector3 p, float proporcje) => new Vector3(p.x * proporcje, p.y, p.z * proporcje);
 
     private void PrzygotujDymek()
     {
@@ -154,6 +220,7 @@ public sealed class KotekGestyDloni : MonoBehaviour
 
     private void OnDisable()
     {
+        maPoprzedniWskazujacy = false;
         if (sledzenie != null) sledzenie.SetHiddenByGesture(false);
         detektor.Reset();
         glaskanie.Reset();
